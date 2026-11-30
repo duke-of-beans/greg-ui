@@ -1141,7 +1141,7 @@ class Pipe:
             return None
 
     def _run_claude_subprocess(
-        self, prompt: str, model: str, trace: ThinkingTrace
+        self, prompt: str, model: str, trace: ThinkingTrace, system: str = ""
     ) -> Optional[str]:
         candidates = [
             "/home/david/.nvm/versions/node/v22.11.0/bin/claude",
@@ -1152,15 +1152,96 @@ class Pipe:
         env = os.environ.copy()
         if self.valves.ANTHROPIC_KEY:
             env["ANTHROPIC_API_KEY"] = self.valves.ANTHROPIC_KEY
+
+        _meta = {}
+
+        def _parse_stream(raw):
+            import json as _j
+            _text, _tools = "", []
+            for _ln in (raw or "").splitlines():
+                try:
+                    _o = _j.loads(_ln)
+                except Exception:
+                    continue
+                if _o.get("type") == "assistant":
+                    for _c in _o.get("message", {}).get("content", []):
+                        if _c.get("type") == "tool_use":
+                            _tools.append(str(_c.get("name", "?")).replace("mcp__cortex__", ""))
+                elif _o.get("type") == "result":
+                    _text = _o.get("result") or ""
+                    _meta["sid"] = _o.get("session_id")
+                    _meta["subtype"] = _o.get("subtype")
+            return _text, _tools
+
+        cmd = [claude_bin, "--model", model, "--print"]
+        if system:
+            cmd += ["--system-prompt", system]
+        mcp_cfg_path = None
+        max_turns = "1"
+        _to = self.valves.EFFECTOR_TIMEOUT
+        if self.valves.CORTEX_API_KEY and self.valves.CORTEX_URL:
+            try:
+                import json as _json
+                import tempfile as _tf
+                _fd, mcp_cfg_path = _tf.mkstemp(suffix=".json", prefix="cortex-mcp-")
+                with os.fdopen(_fd, "w") as _f:
+                    _json.dump({"mcpServers": {"cortex": {
+                        "type": "http",
+                        "url": f"{self.valves.CORTEX_URL.rstrip('/')}/mcp",
+                        "headers": {"Authorization": f"Bearer {self.valves.CORTEX_API_KEY}"},
+                    }}}, _f)
+                _allow = ("recall", "beliefs_query", "brain_briefing",
+                          "workspace_query", "gaps_list")
+                _deny = ("affect", "ask_greg", "beliefs_form", "beliefs_invalidate",
+                         "brain_remember", "credential_get", "credential_store_session",
+                         "federation_health", "gaps_form", "gaps_queue", "git_app_setup",
+                         "git_protect", "git_shepherd", "git_ship", "git_status",
+                         "rosetta_ingest", "session_end", "session_init", "verify",
+                         "workspace_close", "workspace_create", "workspace_evaluate")
+                cmd += [
+                    f"--mcp-config={mcp_cfg_path}",
+                    "--strict-mcp-config",
+                    "--allowedTools=" + ",".join(f"mcp__cortex__{t}" for t in _allow),
+                    "--disallowedTools=" + ",".join(f"mcp__cortex__{t}" for t in _deny),
+                    "--output-format=stream-json",
+                    "--verbose",
+                ]
+                max_turns = "5"
+                _to = min(_to, 75)
+            except Exception as exc:
+                print(f"[cortex_pipe] effector: mcp config failed: {exc}")
+                if mcp_cfg_path:
+                    try:
+                        os.unlink(mcp_cfg_path)
+                    except OSError:
+                        pass
+                mcp_cfg_path = None
+        cmd += ["--tools", "", "--max-turns", max_turns, prompt]
         try:
             result = subprocess.run(
-                [claude_bin, "--model", model, "--print", prompt],
+                cmd,
                 capture_output=True,
                 text=True,
-                timeout=self.valves.EFFECTOR_TIMEOUT,
+                timeout=_to,
                 env=env,
+                cwd="/tmp",
             )
             stdout = (result.stdout or "").strip()
+            if mcp_cfg_path:
+                stdout, _used = _parse_stream(stdout)
+                stdout = stdout.strip()
+                print(f"[cortex_pipe] effector tools used: {_used} ({_meta.get('subtype')})")
+                if not stdout and _meta.get("subtype") == "error_max_turns" and _meta.get("sid"):
+                    print("[cortex_pipe] effector: turn cap hit, forcing final answer")
+                    _r2 = subprocess.run(
+                        [claude_bin, "--model", model, "--print", "--resume", _meta["sid"]]
+                        + (["--system-prompt", system] if system else [])
+                        + ["--tools", "", "--max-turns", "1",
+                           "Stop using tools. Using what you gathered so far, answer "
+                           "David now, concisely, in Greg's voice."],
+                        capture_output=True, text=True, timeout=45, env=env, cwd="/tmp",
+                    )
+                    stdout = (_r2.stdout or "").strip()
             if not stdout and result.returncode != 0:
                 print(
                     f"[cortex_pipe] effector exit {result.returncode}: "
@@ -1173,8 +1254,9 @@ class Pipe:
                 return text
             print(f"[cortex_pipe] effector non-prose: {text[:100]!r}")
             return None
-        except subprocess.TimeoutExpired:
-            print(f"[cortex_pipe] effector timeout ({self.valves.EFFECTOR_TIMEOUT}s)")
+        except subprocess.TimeoutExpired as _te:
+            _po = _te.stdout.decode() if isinstance(_te.stdout, bytes) else (_te.stdout or "")
+            print(f"[cortex_pipe] effector timeout ({_to}s); tools so far: {_parse_stream(_po)[1]}")
             return None
         except FileNotFoundError:
             print("[cortex_pipe] effector: claude binary not found")
@@ -1182,13 +1264,19 @@ class Pipe:
         except Exception as exc:
             print(f"[cortex_pipe] effector error: {exc}")
             return None
+        finally:
+            if mcp_cfg_path:
+                try:
+                    os.unlink(mcp_cfg_path)
+                except OSError:
+                    pass
 
     async def _try_effector(
-        self, prompt: str, model: str, trace: ThinkingTrace
+        self, prompt: str, model: str, trace: ThinkingTrace, system: str = ""
     ) -> Optional[str]:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
-            None, self._run_claude_subprocess, prompt, model, trace
+            None, lambda: self._run_claude_subprocess(prompt, model, trace, system)
         )
 
     async def _reason(self, brief: Brief, trace: ThinkingTrace) -> str:
@@ -1196,9 +1284,34 @@ class Pipe:
         intake = brief.enriched.intake
         response: Optional[str] = None
 
-        response = await self._try_cascade(
-            brief.prompt, brief.system, intake.max_tokens, trace
-        )
+        # ── Claude-first: MAX/Team pay path for conversations ──
+        if True:  # Claude-first for ALL conversations
+            _rules = (
+                "[Runtime rules for this reply - they override anything above that "
+                "implies otherwise] You have read-only CORTEX tools this turn: "
+                "recall, beliefs_query, brain_briefing, workspace_query, gaps_list. "
+                "When David asks you to load a workspace or pull prior discussions, "
+                "make at most three tool calls in total, issued together in one step, "
+                "then answer from what they return. You cannot read files, write anything, or run other "
+                "tools - never claim to. Do not narrate that you are loading; just "
+                "do it. Be concise. When the request is clear enough to act on, "
+                "produce the draft or proposal now, state assumptions in one line, "
+                "and proceed - never ask permission to draft. Do not interview David "
+                "or offer a menu of options. Ask at most one question, and only if "
+                "you truly cannot proceed without it."
+            )
+            response = await self._try_effector(
+                brief.prompt, intake.claude_model, trace,
+                f"{brief.system}\n\n{_rules}" if brief.system else _rules,
+            )
+            if response is not None:
+                trace.mark("claude-primary")
+
+        # ── Cascade fallback (gateway) ──
+        if response is None:
+            response = await self._try_cascade(
+                brief.prompt, brief.system, intake.max_tokens, trace
+            )
 
         if response is None:
             trace.mark("cascade-miss")
@@ -1206,7 +1319,8 @@ class Pipe:
                 brief.prompt, brief.system, intake.max_tokens, trace
             )
 
-        if response is None and intake.depth_label != "Quick":
+        # Claude already tried first; skip redundant retry
+        if False and response is None and intake.depth_label != "Quick":
             trace.mark("furnace-miss")
             response = await self._try_effector(
                 brief.prompt, intake.claude_model, trace
@@ -1522,7 +1636,9 @@ class Pipe:
         if self.valves.ENABLE_ROSETTA:
             asyncio.create_task(self._rosetta_ingest(intake.user_message))
         asyncio.create_task(self._brain_remember(intake.user_message, response))
-        asyncio.create_task(self._beliefs_absorb(intake, response))
+        # DISABLED 2026-09-27: raw transcript dumps pollute beliefs table.
+        # DMN synthesizes real beliefs from observations.
+        # asyncio.create_task(self._beliefs_absorb(intake, response))
         asyncio.create_task(self._gap_form(intake, enriched))
 
     # ── STAGE 7: emit (deterministic) ────────────────────────────────────────
