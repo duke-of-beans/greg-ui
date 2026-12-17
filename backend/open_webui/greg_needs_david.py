@@ -21,7 +21,8 @@ No I/O, no network, no imports from open_webui: unit-testable in isolation.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
 from typing import Optional
 
 # Severity: lower sorts first.
@@ -139,6 +140,57 @@ def rollup(
     )
     # Stable: severity first, original source order within a severity.
     return sorted(items, key=lambda i: i.severity)
+
+
+def gap_count_from_text(text: Optional[str]) -> Optional[int]:
+    """Count open gaps from the CORTEX gaps_queue text payload.
+
+    gaps_queue answers with JSON like {"seeds": [...]}. Anything we cannot
+    parse returns None -- which the rollup reports as "could not check",
+    never as zero. A silent parse failure must not turn into an all clear.
+    """
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(parsed, dict):
+        seeds = parsed.get('seeds')
+    elif isinstance(parsed, list):
+        seeds = parsed
+    else:
+        return None
+    if not isinstance(seeds, list):
+        return None
+    return len(seeds)
+
+
+def needs_david_payload(
+    sprints_source: dict,
+    capacity_source: dict,
+    gaps_text: Optional[str],
+    checked_at: str,
+) -> dict:
+    """Compose the /home/needs-david response from the two proxy payloads
+    (already shaped like /home/sprints and /home/capacity return) plus the
+    raw gaps_queue text. Kept pure so the route's composition is unit-tested
+    without FastAPI, aiohttp or the network.
+    """
+    gap_count = gap_count_from_text(gaps_text)
+    items = rollup(
+        sprints=sprints_source.get('sprints'),
+        sprints_reachable=bool(sprints_source.get('reachable')),
+        capacity_state=capacity_source.get('capacity_state'),
+        capacity_reachable=bool(capacity_source.get('reachable')),
+        gap_count=gap_count,
+        gaps_reachable=gap_count is not None,
+    )
+    return {
+        'items': [asdict(i) for i in items],
+        'text': render_section(items),
+        'checked_at': checked_at,
+    }
 
 
 def render_section(items: list[NeedItem]) -> str:
