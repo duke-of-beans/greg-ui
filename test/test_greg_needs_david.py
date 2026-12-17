@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import sys
 import unittest
@@ -85,6 +86,70 @@ class NeedsDavidTest(unittest.TestCase):
         self.assertIn('- Sprint AUT-9 is blocked: needs API key decision', text)
         self.assertIn('Not checked', text)
         self.assertIn('- Could not check open gaps', text)
+
+
+class GapCountTest(unittest.TestCase):
+    def test_counts_seeds(self):
+        self.assertEqual(nd.gap_count_from_text('{"seeds": [{"id": "a"}, {"id": "b"}]}'), 2)
+        self.assertEqual(nd.gap_count_from_text('{"seeds": []}'), 0)
+
+    def test_accepts_bare_list(self):
+        self.assertEqual(nd.gap_count_from_text('[{"id": "a"}]'), 1)
+
+    def test_unparseable_is_none_not_zero(self):
+        for text in (None, '', 'not json', '{"seeds": "nope"}', '{}', '42'):
+            with self.subTest(text=text):
+                self.assertIsNone(nd.gap_count_from_text(text))
+
+
+class PayloadTest(unittest.TestCase):
+    def src(self, sprints=None, reachable=True):
+        return {'sprints': sprints or [], 'reachable': reachable}
+
+    def cap(self, state=OK_CAP, reachable=True):
+        return {'capacity_state': state, 'reachable': reachable}
+
+    def test_all_clear_payload(self):
+        out = nd.needs_david_payload(
+            self.src(), self.cap(), '{"seeds": []}', checked_at='2026-12-17T00:00:00+00:00'
+        )
+        self.assertEqual(out['items'], [])
+        self.assertEqual(out['checked_at'], '2026-12-17T00:00:00+00:00')
+        self.assertIn('nothing', out['text'])
+        self.assertIn('all checked', out['text'])
+
+    def test_unread_gaps_is_not_all_clear(self):
+        out = nd.needs_david_payload(self.src(), self.cap(), None, checked_at='t')
+        self.assertEqual([i['source'] for i in out['items']], ['gaps'])
+        self.assertEqual(out['items'][0]['severity'], nd.SEV_BLIND)
+        self.assertNotIn('all checked', out['text'])
+
+    def test_payload_is_json_serialisable_and_ranked(self):
+        out = nd.needs_david_payload(
+            self.src(
+                [
+                    {'sprint_id': 'A', 'status': 'failed'},
+                    {'sprint_id': 'B', 'status': 'held'},
+                ]
+            ),
+            self.cap(state={'mode': 'reserve', 'claude_code_enabled': False}),
+            '{"seeds": [{"id": "q"}]}',
+            checked_at='t',
+        )
+        self.assertEqual([i['ref'] for i in out['items']], ['B', 'A', None, None, None])
+        self.assertEqual(out['items'][0]['severity'], nd.SEV_BLOCKING)
+        self.assertEqual([i['severity'] for i in out['items']], [0, 1, 1, 1, 1])
+        json.dumps(out)  # the route returns it directly
+
+    def test_unreachable_proxies_become_blind_items(self):
+        out = nd.needs_david_payload(
+            self.src(reachable=False),
+            self.cap(state=None, reachable=False),
+            None,
+            checked_at='t',
+        )
+        self.assertEqual({i['source'] for i in out['items']}, {'sprints', 'capacity', 'gaps'})
+        self.assertTrue(all(i['severity'] == nd.SEV_BLIND for i in out['items']))
 
 
 if __name__ == '__main__':

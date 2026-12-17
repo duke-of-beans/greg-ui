@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from open_webui.greg_cortex_client import mcp_call, mcp_tool_text
 from open_webui.greg_backend_api_client import home_api_call
+from open_webui.greg_needs_david import needs_david_payload
 from open_webui.utils.auth import get_verified_user
 
 log = logging.getLogger(__name__)
@@ -167,3 +170,41 @@ async def patch_sprint_action(form_data: SprintActionRequest, user=Depends(get_v
     if result.get('error'):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result['error'])
     return result
+
+
+@router.get('/home/needs-david')
+async def get_needs_david(user=Depends(get_verified_user)):
+    """One ranked "what needs David" list for the morning brief and Sunday
+    review (intention 61).
+
+    Rolls up the same sprint and capacity sources the /home strips use plus
+    the open-gap count from CORTEX, in one call, so the brief job does not
+    have to know about three surfaces. Sources are fetched concurrently.
+    An unreadable source becomes an explicit "could not check" item, never
+    an implicit all-clear (see greg_needs_david.py).
+
+    The response is {items, text, checked_at}; `text` is the plain block the
+    brief should put at the top.
+    """
+    sprints_raw, capacity_raw, gaps_result = await asyncio.gather(
+        home_api_call('GET', '/api/home/sprints'),
+        home_api_call('GET', '/api/surface'),
+        mcp_call('gaps_queue', {'person_id': 'david'}),
+    )
+
+    sprints_source = {
+        'sprints': (sprints_raw or {}).get('sprints', []),
+        'reachable': bool(sprints_raw),
+    }
+    capacity_state = (capacity_raw or {}).get('desk', {}).get('capacity_state')
+    capacity_source = {
+        'capacity_state': capacity_state,
+        'reachable': bool(capacity_state),
+    }
+
+    return needs_david_payload(
+        sprints_source,
+        capacity_source,
+        mcp_tool_text(gaps_result),
+        checked_at=datetime.now(timezone.utc).isoformat(),
+    )
