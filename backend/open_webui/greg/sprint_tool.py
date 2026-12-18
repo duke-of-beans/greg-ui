@@ -140,6 +140,23 @@ class Tools:
             return f"Failed to cancel sprint: {result['error']}"
         return f"Sprint `{sprint_id}` cancelled."
 
+    async def coo_review(self) -> str:
+        """COO review of the sprint queue: what Greg is handling and what needs David. Report-only."""
+        try:
+            from open_webui.greg.coo_triage import triage_sprints, render_findings
+        except ImportError:
+            # shortcut: policy is imported, not inlined; inline it if this tool is uploaded as a standalone file
+            return "COO review unavailable: coo_triage policy module not importable."
+        # Only failures from the last 48h matter; 'completed' rows never produce findings.
+        rows = await self._supabase_query(
+            "sprint_queue?status=in.(running,pending,deferred,failed)&order=created_at.desc&limit=500"
+        )
+        if isinstance(rows, dict) and "error" in rows:
+            return f"Error querying sprints: {rows['error']}"
+        if rows is None:
+            return "Could not check the sprint queue (no Supabase key set)."
+        return render_findings(triage_sprints(rows))
+
     async def sprint_summary(self) -> str:
         """Quick summary of sprint queue state — counts by status and recent activity."""
         lines = ["**Sprint Queue Summary:**\n"]
