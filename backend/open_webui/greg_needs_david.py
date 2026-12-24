@@ -79,6 +79,16 @@ def needs_from_sprints(sprints: Optional[list], reachable: bool) -> list[NeedIte
     return items
 
 
+def needs_from_triage(findings: Optional[list]) -> list[NeedItem]:
+    """Escalations from greg/coo_triage.triage_sprints (duck-typed Finding).
+    ACT findings are Greg's own work and stay out of David's list."""
+    return [
+        NeedItem('triage', SEV_ATTENTION, f.action, f'{f.title} ({f.project})', f.sprint_id)
+        for f in findings or []
+        if f.decision == 'escalate'
+    ]
+
+
 def needs_from_capacity(capacity_state: Optional[dict], reachable: bool) -> list[NeedItem]:
     if not reachable or not capacity_state:
         return [
@@ -132,9 +142,11 @@ def rollup(
     capacity_reachable: bool,
     gap_count: Optional[int],
     gaps_reachable: bool,
+    triage_findings: Optional[list] = None,
 ) -> list[NeedItem]:
     items = (
         needs_from_sprints(sprints, sprints_reachable)
+        + needs_from_triage(triage_findings)
         + needs_from_capacity(capacity_state, capacity_reachable)
         + needs_from_gaps(gap_count, gaps_reachable)
     )
@@ -171,6 +183,7 @@ def needs_david_payload(
     capacity_source: dict,
     gaps_text: Optional[str],
     checked_at: str,
+    triage_findings: Optional[list] = None,
 ) -> dict:
     """Compose the /home/needs-david response from the two proxy payloads
     (already shaped like /home/sprints and /home/capacity return) plus the
@@ -185,6 +198,7 @@ def needs_david_payload(
         capacity_reachable=bool(capacity_source.get('reachable')),
         gap_count=gap_count,
         gaps_reachable=gap_count is not None,
+        triage_findings=triage_findings,
     )
     return {
         'items': [asdict(i) for i in items],
