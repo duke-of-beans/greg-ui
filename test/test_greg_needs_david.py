@@ -2,6 +2,7 @@ import importlib.util
 import json
 import pathlib
 import sys
+import types
 import unittest
 
 # Load by path: the module is dependency-free, and importing it through the
@@ -140,6 +141,18 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(out['items'][0]['severity'], nd.SEV_BLOCKING)
         self.assertEqual([i['severity'] for i in out['items']], [0, 1, 1, 1, 1])
         json.dumps(out)  # the route returns it directly
+
+    def test_triage_escalations_roll_up_but_act_findings_do_not(self):
+        F = lambda d, a: types.SimpleNamespace(
+            decision=d, action=a, title='T', project='p', sprint_id='S1'
+        )
+        out = nd.needs_david_payload(
+            self.src(), self.cap(), '{"seeds": []}', checked_at='t',
+            triage_findings=[F('escalate', 'P0 stalled'), F('act', 'requeue')],
+        )
+        self.assertEqual([i['title'] for i in out['items']], ['P0 stalled'])
+        self.assertEqual(out['items'][0]['ref'], 'S1')
+        self.assertIn('P0 stalled', out['text'])
 
     def test_unreachable_proxies_become_blind_items(self):
         out = nd.needs_david_payload(

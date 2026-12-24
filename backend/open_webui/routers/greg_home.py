@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from open_webui.greg_cortex_client import mcp_call, mcp_tool_text
 from open_webui.greg_backend_api_client import home_api_call
+from open_webui.greg.coo_triage import triage_sprints
 from open_webui.greg_needs_david import needs_david_payload
 from open_webui.utils.auth import get_verified_user
 
@@ -207,4 +208,6 @@ async def get_needs_david(user=Depends(get_verified_user)):
         capacity_source,
         mcp_tool_text(gaps_result),
         checked_at=datetime.now(timezone.utc).isoformat(),
+        # shortcut: /home/sprints rows may lack created_at/priority, so age rules then skip; feed full sprint_queue rows to upgrade
+        triage_findings=triage_sprints(sprints_source['sprints']),
     )
