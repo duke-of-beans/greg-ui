@@ -89,6 +89,26 @@ def needs_from_triage(findings: Optional[list]) -> list[NeedItem]:
     ]
 
 
+def needs_from_triage_blind(sprints: Optional[list]) -> list[NeedItem]:
+    """pending/deferred rows with no created_at cannot be age-triaged (coo_triage
+    skips them), so say so rather than imply the queue was fully checked."""
+    n = sum(
+        1
+        for s in sprints or []
+        if isinstance(s, dict) and s.get('status') in ('pending', 'deferred') and not s.get('created_at')
+    )
+    if not n:
+        return []
+    return [
+        NeedItem(
+            'triage',
+            SEV_BLIND,
+            f'Could not age-check {n} queued sprint{"" if n == 1 else "s"}',
+            'Rows lack created_at, so stalled-P0 and stale-hold escalations may be missed.',
+        )
+    ]
+
+
 def needs_from_capacity(capacity_state: Optional[dict], reachable: bool) -> list[NeedItem]:
     if not reachable or not capacity_state:
         return [
@@ -147,6 +167,7 @@ def rollup(
     items = (
         needs_from_sprints(sprints, sprints_reachable)
         + needs_from_triage(triage_findings)
+        + (needs_from_triage_blind(sprints) if sprints_reachable else [])
         + needs_from_capacity(capacity_state, capacity_reachable)
         + needs_from_gaps(gap_count, gaps_reachable)
     )

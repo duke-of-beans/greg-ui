@@ -154,6 +154,18 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(out['items'][0]['ref'], 'S1')
         self.assertIn('P0 stalled', out['text'])
 
+    def test_rows_without_created_at_report_age_blind_spot(self):
+        rows = [
+            {'sprint_id': 'A', 'status': 'pending'},
+            {'sprint_id': 'B', 'status': 'deferred', 'created_at': '2026-12-01T00:00:00Z'},
+            {'sprint_id': 'C', 'status': 'deferred'},
+        ]
+        items = nd.needs_from_triage_blind(rows)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].severity, nd.SEV_BLIND)
+        self.assertIn('2 queued sprints', items[0].title)
+        self.assertEqual(nd.needs_from_triage_blind([rows[1]]), [])
+
     def test_unreachable_proxies_become_blind_items(self):
         out = nd.needs_david_payload(
             self.src(reachable=False),
