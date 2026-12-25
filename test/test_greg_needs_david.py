@@ -49,7 +49,7 @@ class NeedsDavidTest(unittest.TestCase):
             {'sprint_id': 'AUT-1', 'project': 'capitol-gains', 'status': 'failed', 'error': 'exit 1'},
             {'sprint_id': 'AUT-2', 'status': 'held'},
             {'sprint_id': 'AUT-3', 'status': 'running'},
-            {'sprint_id': 'AUT-4', 'status': 'pending'},
+            {'sprint_id': 'AUT-4', 'status': 'pending', 'created_at': '2026-12-25T00:00:00Z'},
         ]
         items = run(sprints=sprints)
         self.assertEqual([i.ref for i in items], ['AUT-2', 'AUT-1'])
